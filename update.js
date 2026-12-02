@@ -1,0 +1,374 @@
+// "Add statement" on the phone. Loaded by the dashboard's header button (publish.py copies this file
+// to docs/update.js; it holds code only, no data).
+//
+// 1. Downloads state.enc from the repo (GitHub API, always the latest) and decrypts it here with the key
+//    you signed in with: parser code, config, input CSVs, transactions.csv, statements.csv.
+// 2. Runs the parser (finreader, Python) in this page with Pyodide. The PDF is read from your phone into
+//    the page's memory and never sent anywhere.
+// 3. Shows what was imported and what needs checking. On "Publish" it re-encrypts the dashboard and the
+//    data with the same key and commits index.html + state.enc to the repo in one commit.
+//
+// The GitHub token (fine-grained, this repo only, Contents read/write) is kept in this browser's
+// localStorage, encrypted with your dashboard key, so it's only usable while you're signed in.
+(() => {
+  "use strict";
+  const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
+  const WHEELS = ["pdfminer.six==20260107"];          // pure Python; its deps come with Pyodide
+  const NODEPS = ["pdfplumber==0.11.11"];             // without pypdfium2/Pillow: only its image export uses them
+  const GH_SLOT = "ffd-github";
+  const APP = "/app";
+  const te = new TextEncoder(), td = new TextDecoder();
+  const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const b64e = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+
+  let py = null;          // Pyodide, loaded once per page
+  let sheet = null;
+  let job = null;         // {head, tree, files: [{name, kind, candidates, choice, problem}], result, out}
+
+  // ------------------------------------------------------------------ sheet UI
+  const CSS = `
+  #ffd-sheet { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: flex-end; justify-content: center;
+    background: rgba(10,12,20,.45); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+  @media (min-width: 640px) { #ffd-sheet { align-items: center; } }
+  #ffd-sheet .panel { width: min(560px, 100%); max-height: 92vh; overflow: auto; box-sizing: border-box;
+    padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0;
+    background: var(--surface, #fcfcfb); color: var(--ink, #0b0b0b); box-shadow: 0 -10px 40px -10px rgba(0,0,0,.35);
+    font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  @media (min-width: 640px) { #ffd-sheet .panel { border-radius: 22px; padding: 24px; } }
+  #ffd-sheet h2 { font-size: 18px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  #ffd-sheet p { margin: 6px 0; color: var(--ink-2, #52514e); }
+  #ffd-sheet .muted { color: var(--muted, #898781); font-size: 12px; }
+  #ffd-sheet label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2, #52514e); margin: 14px 0 6px; }
+  #ffd-sheet input[type=text], #ffd-sheet input[type=password], #ffd-sheet select {
+    width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; color: inherit; background: var(--wash, rgba(0,0,0,.04));
+    border: 1px solid var(--axis, #c3c2b7); border-radius: 12px; padding: 10px 12px; }
+  #ffd-sheet .btns { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+  #ffd-sheet .btns button { all: unset; box-sizing: border-box; flex: 1 1 140px; text-align: center; cursor: pointer;
+    padding: 12px; border-radius: 12px; font-weight: 600; font-size: 15px; border: 1px solid var(--axis, #c3c2b7); }
+  #ffd-sheet .btns button.go { color: #fff; border-color: transparent;
+    background: linear-gradient(135deg, var(--accent, #2a78d6), var(--accent-2, #6250d6)); }
+  #ffd-sheet .btns button[disabled] { opacity: .5; cursor: default; }
+  #ffd-sheet .item { padding: 12px 0; border-top: 1px solid var(--grid, #e1e0d9); }
+  #ffd-sheet .item:first-of-type { border-top: 0; }
+  #ffd-sheet .name { font-weight: 600; word-break: break-all; }
+  #ffd-sheet .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-right: 6px; }
+  #ffd-sheet .tag.ok { background: color-mix(in srgb, var(--good, #006300) 14%, transparent); color: var(--good, #006300); }
+  #ffd-sheet .tag.bad { background: color-mix(in srgb, var(--bad, #d03b3b) 14%, transparent); color: var(--bad, #d03b3b); }
+  #ffd-sheet .bad { color: var(--bad, #d03b3b); }
+  #ffd-sheet ul { margin: 6px 0; padding-left: 18px; color: var(--ink-2, #52514e); }
+  #ffd-sheet .spin { display: inline-block; width: 14px; height: 14px; border-radius: 50%; vertical-align: -2px; margin-right: 8px;
+    border: 2px solid var(--axis, #c3c2b7); border-top-color: var(--accent, #2a78d6); animation: ffdspin .8s linear infinite; }
+  @keyframes ffdspin { to { transform: rotate(360deg); } }
+  #ffd-sheet ol { padding-left: 20px; color: var(--ink-2, #52514e); } #ffd-sheet ol li { margin: 4px 0; }`;
+
+  function show(html) {
+    if (!sheet || !document.body.contains(sheet)) {
+      if (!document.getElementById("ffd-css")) {
+        const st = document.createElement("style"); st.id = "ffd-css"; st.textContent = CSS; document.head.appendChild(st);
+      }
+      sheet = document.createElement("div"); sheet.id = "ffd-sheet";
+      sheet.setAttribute("role", "dialog"); sheet.setAttribute("aria-modal", "true"); sheet.setAttribute("aria-label", "Add statement");
+      document.body.appendChild(sheet);
+    }
+    sheet.innerHTML = `<div class="panel">${html}</div>`;
+    return sheet.querySelector(".panel");
+  }
+  const close = () => { sheet?.remove(); sheet = null; };
+  const busy = (title, step) => show(`<h2>${esc(title)}</h2><p><span class="spin" aria-hidden="true"></span>${esc(step)}</p>`);
+  const on = (sel, fn) => sheet.querySelector(sel)?.addEventListener("click", fn);
+
+  function fail(e) {
+    console.error(e);
+    show(`<h2>Something went wrong</h2><p class="bad">${esc(e?.message || e)}</p>
+      <p class="muted">Nothing was published.</p><div class="btns"><button type="button" id="x">Close</button></div>`);
+    on("#x", close);
+  }
+
+  // ------------------------------------------------------------------ key + crypto
+  async function askKey() {
+    if (window.__ffd?.k) return window.__ffd;
+    const page = await (await fetch(location.href.split("#")[0], {cache: "no-store"})).text();
+    const salt = page.match(/"salt":\s*"([^"]+)"/)?.[1], iter = +page.match(/"iter":\s*(\d+)/)?.[1];
+    if (!salt || !iter) throw new Error("Couldn't read the sign-in page. Reload and sign in again.");
+    const {user, pass} = await new Promise((resolve, reject) => {
+      show(`<h2>Confirm it's you</h2><p>Enter your dashboard username and password again to add statements.</p>
+        <form id="f"><label for="u">Username</label><input type="text" id="u" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="p">Password</label><input type="password" id="p" autocomplete="current-password" required>
+        <div class="btns"><button type="button" id="x">Cancel</button><button type="submit" class="go">Continue</button></div></form>`);
+      on("#x", () => { close(); reject(null); });
+      sheet.querySelector("#f").addEventListener("submit", ev => {
+        ev.preventDefault();
+        resolve({user: sheet.querySelector("#u").value, pass: sheet.querySelector("#p").value});
+      });
+    });
+    busy("Add statement", "Checking your password…");
+    const base = await crypto.subtle.importKey("raw", te.encode(user.trim().toLowerCase() + "\n" + pass), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({name: "PBKDF2", salt: b64d(salt), iterations: iter, hash: "SHA-256"}, base, 256);
+    const k = {k: b64e(new Uint8Array(bits)), salt, iter};
+    // check it against the page's own payload (AES-GCM fails on a wrong key)
+    const P = JSON.parse(page.match(/(?:const|let) P = (\{.*?\});/s)?.[1] || "null");
+    if (P) await aes(k, "decrypt", b64d(P.iv), b64d(P.ct), P.aad).catch(() => { throw new Error("Wrong username or password."); });
+    window.__ffd = k;
+    return k;
+  }
+  async function aes(k, op, iv, data, aad) {
+    const key = await crypto.subtle.importKey("raw", b64d(k.k), "AES-GCM", false, [op]);
+    const p = {name: "AES-GCM", iv};
+    if (aad) p.additionalData = te.encode(aad);
+    return new Uint8Array(await crypto.subtle[op](p, key, data));
+  }
+  const gunzip = async u8 => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+
+  // ------------------------------------------------------------------ GitHub settings + API
+  function guessRepo() {
+    const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "";
+    const name = location.pathname.split("/").filter(Boolean)[0] || (owner ? `${owner}.github.io` : "");
+    return owner && name && !name.includes(".html") ? `${owner}/${name}` : "";
+  }
+  async function loadGitHub(k) {
+    let s; try { s = JSON.parse(localStorage.getItem(GH_SLOT) || "null"); } catch (e) { s = null; }
+    if (!s || s.salt !== k.salt) return null;     // none yet, or the laptop published with a new password/salt
+    try { return {repo: s.repo, branch: s.branch, token: td.decode(await aes(k, "decrypt", b64d(s.iv), b64d(s.ct)))}; }
+    catch (e) { return null; }
+  }
+  async function saveGitHub(k, g) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await aes(k, "encrypt", iv, te.encode(g.token));
+    try { localStorage.setItem(GH_SLOT, JSON.stringify({repo: g.repo, branch: g.branch, salt: k.salt, iv: b64e(iv), ct: b64e(ct)})); }
+    catch (e) { /* private browsing: it works for this visit only */ }
+  }
+  async function gh(g, path, opts = {}) {
+    const r = await fetch(`https://api.github.com/repos/${g.repo}${path}`, {
+      ...opts, cache: "no-store",
+      headers: {Authorization: `Bearer ${g.token}`, "X-GitHub-Api-Version": "2022-11-28",
+                Accept: opts.raw ? "application/vnd.github.raw+json" : "application/vnd.github+json",
+                ...(opts.body ? {"Content-Type": "application/json"} : {})}});
+    if (!r.ok) {
+      let msg = ""; try { msg = (await r.json()).message; } catch (e) {}
+      const err = new Error(`GitHub ${r.status}: ${msg || r.statusText}`); err.status = r.status; throw err;
+    }
+    return opts.raw ? r.text() : r.json();
+  }
+  async function setupGitHub(k, why) {
+    let repo0 = guessRepo();
+    while (true) {
+      const vals = await new Promise((resolve, reject) => {
+        show(`<h2>Connect to GitHub</h2>
+          <p>${esc(why || "One-time setup on this phone, so it can publish the updated dashboard.")}</p>
+          <ol><li>On github.com: Settings → Developer settings → Fine-grained tokens → <b>Generate new token</b>.</li>
+              <li>Repository access: <b>Only select repositories</b> → your dashboard repo.</li>
+              <li>Permissions → Repository → <b>Contents: Read and write</b>. Generate, then copy it.</li></ol>
+          <form id="f"><label for="r">Repository (owner/name)</label>
+          <input type="text" id="r" value="${esc(repo0)}" autocapitalize="none" spellcheck="false" required>
+          <label for="t">Token</label><input type="password" id="t" autocomplete="off" required>
+          <p class="muted">Saved on this phone only, encrypted with your dashboard password.</p>
+          <div class="btns"><button type="button" id="x">Cancel</button><button type="submit" class="go">Save</button></div></form>`);
+        on("#x", () => { close(); reject(null); });
+        sheet.querySelector("#f").addEventListener("submit", ev => {
+          ev.preventDefault();
+          resolve({repo: sheet.querySelector("#r").value.trim().replace(/^https:\/\/github\.com\//, "").replace(/\/+$/, ""),
+                   token: sheet.querySelector("#t").value.trim()});
+        });
+      });
+      busy("Connect to GitHub", "Checking the token…");
+      try {
+        const info = await gh(vals, "");
+        if (info.permissions && !info.permissions.push) throw new Error("This token can't write to the repo. Give it Contents: Read and write.");
+        const g = {...vals, branch: info.default_branch};
+        await saveGitHub(k, g);
+        return g;
+      } catch (e) {
+        why = e.status === 401 ? "GitHub didn't accept that token. Check it and try again."
+            : e.status === 404 ? `Couldn't find ${vals.repo}, or the token doesn't include it.` : (e.message || String(e));
+        repo0 = vals.repo;   // keep what was typed
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ Python
+  async function loadPython(say) {
+    if (py) return py;
+    say("Loading Python (about 20 MB the first time, then it's cached)…");
+    if (!window.loadPyodide) await new Promise((res, rej) => {
+      const s = document.createElement("script"); s.src = PYODIDE + "pyodide.js"; s.onload = res;
+      s.onerror = () => rej(new Error("Couldn't download Python. Check your connection."));
+      document.head.appendChild(s);
+    });
+    const p = await window.loadPyodide({indexURL: PYODIDE});
+    say("Loading the PDF reader…");
+    await p.loadPackage(["micropip", "pyyaml", "cryptography"]);
+    const mp = p.pyimport("micropip");
+    await mp.install(WHEELS);
+    await mp.install.callKwargs(NODEPS, {deps: false});
+    py = p;
+    return py;
+  }
+  function writeTree(files) {   // files: {relative path: text}
+    const FS = py.FS;
+    py.runPython(`import shutil, sys\nshutil.rmtree("${APP}", ignore_errors=True)\n` +
+                 `for m in [m for m in sys.modules if m == "finreader" or m.startswith("finreader.")]: del sys.modules[m]`);
+    for (const [rel, text] of Object.entries(files)) {
+      if (rel.startsWith("/") || rel.split("/").includes("..")) throw new Error(`Unexpected path in state.enc: ${rel}`);
+      const full = `${APP}/${rel}`;
+      FS.mkdirTree(full.slice(0, full.lastIndexOf("/")));
+      FS.writeFile(full, text);
+    }
+    FS.mkdirTree(`${APP}/inbox`);
+    py.runPython(`import sys\nif "${APP}" not in sys.path: sys.path.insert(0, "${APP}")`);
+  }
+  const callPy = (fn, ...args) => {
+    py.globals.set("_args", py.toPy(args));
+    return JSON.parse(py.runPython(`from finreader import phone\nphone.${fn}(*_args)`));
+  };
+
+  // ------------------------------------------------------------------ steps
+  async function start() {
+    try {
+      const k = await askKey();
+      let g = await loadGitHub(k);
+      if (!g) g = await setupGitHub(k);
+      pick(k, g);
+    } catch (e) { if (e) fail(e); }
+  }
+
+  function pick(k, g) {
+    const panel = show(`<h2>Add statement</h2>
+      <p>Choose statement PDFs (or a card's cardholder CSV export). They're read on this phone and never uploaded:
+         only the updated dashboard is published, encrypted.</p>
+      <input type="file" id="file" accept=".pdf,.csv,application/pdf,text/csv" multiple hidden>
+      <div class="btns"><button type="button" id="x">Cancel</button><button type="button" class="go" id="choose">Choose files</button></div>
+      <p class="muted">Publishing to ${esc(g.repo)} · <a href="#" id="reset">change</a></p>`);
+    on("#x", close);
+    on("#choose", () => panel.querySelector("#file").click());
+    on("#reset", async ev => { ev.preventDefault(); try { pick(k, await setupGitHub(k, "Enter the repo and token to use.")); } catch (e) { if (e) fail(e); } });
+    panel.querySelector("#file").addEventListener("change", ev => {
+      const files = [...ev.target.files];
+      if (files.length) read(k, g, files).catch(e => { if (e) fail(e); });
+    });
+  }
+
+  async function read(k, g, picked) {
+    const say = step => busy("Add statement", step);
+    say("Getting your latest data from GitHub…");
+    const ref = await gh(g, `/git/ref/heads/${encodeURIComponent(g.branch)}`);
+    const head = ref.object.sha;
+    const commit = await gh(g, `/git/commits/${head}`);
+    const tree = await gh(g, `/git/trees/${commit.tree.sha}`);
+    const entry = tree.tree.find(t => t.path === "state.enc");
+    if (!entry) throw new Error("The repo has no state.enc yet. Publish once from the laptop (publish.py) first.");
+    const payload = JSON.parse(await gh(g, `/git/blobs/${entry.sha}`, {raw: true}));
+    if (payload.salt !== k.salt) throw new Error("The dashboard was re-published with a new password since you signed in. Sign out, sign in again, and retry.");
+    say("Decrypting…");
+    const files = JSON.parse(td.decode(await gunzip(await aes(k, "decrypt", b64d(payload.iv), b64d(payload.ct), payload.aad)))).files;
+
+    await loadPython(say);
+    say("Reading your statements…");
+    writeTree(files);
+    const items = [], used = new Set();
+    for (const f of picked) {
+      let name = f.name.replace(/[^\w.\-]+/g, "_") || "file.pdf";
+      while (used.has(name)) name = "_" + name;
+      used.add(name);
+      if (!/\.(pdf|csv)$/i.test(name)) { items.push({name, shown: f.name, candidates: [], choice: null, problem: "not a PDF or CSV"}); continue; }
+      py.FS.writeFile(`${APP}/inbox/${name}`, new Uint8Array(await f.arrayBuffer()));
+      say(`Reading ${f.name}…`);
+      items.push({name, shown: f.name, ...callPy("prepare", name)});
+    }
+    job = {k, g, head, items};
+    confirm();
+  }
+
+  function confirm() {
+    const rows = job.items.map((it, i) => {
+      let body;
+      if (!it.candidates.length) body = `<p class="bad">${esc(it.problem || "no matching account")}. It will be skipped.</p>`;
+      else if (it.candidates.length === 1) body = `<p>${esc(it.candidates[0].label)}</p>`;
+      else body = `<label for="a${i}">${it.choice ? "Account (picked: its totals add up)" : "Which account is this?"}</label>
+        <select id="a${i}">${it.choice ? "" : `<option value="">Choose…</option>`}${it.candidates.map(c =>
+          `<option value="${esc(c.id)}"${c.id === it.choice ? " selected" : ""}>${esc(c.label)}${c.fits ? "" : " (totals don't add up)"}</option>`).join("")}</select>`;
+      return `<div class="item"><div class="name">${esc(it.shown)}</div>${body}</div>`;
+    }).join("");
+    show(`<h2>Check the accounts</h2>${rows}
+      <div class="btns"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Import</button></div>`);
+    on("#x", close);
+    on("#go", async () => {
+      const choices = [];
+      for (const [i, it] of job.items.entries()) {
+        if (!it.candidates.length) continue;
+        const id = it.candidates.length === 1 ? it.candidates[0].id : sheet.querySelector(`#a${i}`).value;
+        if (!id) { sheet.querySelector(`#a${i}`).focus(); return; }
+        choices.push({name: it.name, account: id});
+      }
+      if (!choices.length) return close();
+      try {
+        busy("Add statement", "Importing and checking totals…");
+        await new Promise(r => setTimeout(r, 30));   // let the spinner paint before Python blocks the page
+        job.result = callPy("import_files", JSON.stringify(choices));
+        review();
+      } catch (e) { fail(e); }
+    });
+  }
+
+  function review() {
+    const {results, review: rv} = job.result;
+    const okish = s => s === "ok" || s === "skipped";
+    const label = {ok: "Imported", failed_checks: "Totals don't match", unknown: "Unknown account", no_parser: "No parser",
+                   error: "Error", duplicate: "Duplicate", skipped: "Skipped"};
+    const rows = results.map(r => `<div class="item"><div><span class="tag ${okish(r.status) ? "ok" : "bad"}">${esc(label[r.status] || r.status)}</span>
+        <span class="name">${esc(r.account || r.file)}</span></div>
+        <p>${esc([r.period, r.txns ? `${r.txns} transactions` : ""].filter(Boolean).join(" · "))}</p>
+        ${r.message ? `<p class="${okish(r.status) ? "muted" : "bad"}">${esc(r.message)}</p>` : ""}</div>`).join("");
+    const accts = new Set(results.map(r => r.account).filter(Boolean));
+    const chain = (rv["Statement chain (month to month)"] || []).filter(l => [...accts].some(a => l.startsWith(a)) && !l.startsWith("Every"));
+    const count = t => Object.keys(rv).find(s => s.startsWith(t))?.match(/\((\d+)\)/)?.[1] || "0";
+    const notes = [
+      ...chain.map(l => `<li class="bad">${esc(l)}</li>`),
+      +count("Please verify") ? `<li>${count("Please verify")} transaction(s) to verify</li>` : "",
+      +count("Uncategorized") ? `<li>${count("Uncategorized")} uncategorized transaction(s)</li>` : "",
+      +count("Statements excluded") ? `<li>${count("Statements excluded")} statement(s) kept out of the totals (failed checks)</li>` : "",
+    ].filter(Boolean).join("");
+    const bad = results.some(r => !okish(r.status));
+    show(`<h2>Review</h2>${rows}
+      ${notes ? `<p><b>Needs a look</b></p><ul>${notes}</ul>` : ""}
+      <p class="muted">${bad ? "A statement whose totals don't match is saved but kept out of the numbers, as on the laptop. " : ""}Nothing is published until you tap Publish.</p>
+      <div class="btns"><button type="button" id="x">Discard</button><button type="button" class="go" id="go">Publish</button></div>`);
+    on("#x", close);
+    on("#go", () => publish().catch(fail));
+  }
+
+  async function publish() {
+    busy("Publishing", "Encrypting the dashboard…");
+    await new Promise(r => setTimeout(r, 30));
+    const {k, g, head} = job;
+    const out = callPy("publish", k.k, k.salt, k.iter);
+    busy("Publishing", "Uploading to GitHub…");
+    const blob = async content => (await gh(g, "/git/blobs", {method: "POST", body: JSON.stringify({content, encoding: "utf-8"})})).sha;
+    const [ib, sb] = [await blob(out.index), await blob(out.state)];
+    const commit = await gh(g, `/git/commits/${head}`);
+    const tree = await gh(g, "/git/trees", {method: "POST", body: JSON.stringify({base_tree: commit.tree.sha, tree: [
+      {path: "index.html", mode: "100644", type: "blob", sha: ib}, {path: "state.enc", mode: "100644", type: "blob", sha: sb}]})});
+    const names = job.result.results.filter(r => r.status === "ok").map(r => `${r.account} ${r.period}`.trim());
+    const msg = `Add statement from phone${names.length ? ": " + names.join(", ") : ""}`;
+    const c = await gh(g, "/git/commits", {method: "POST", body: JSON.stringify({message: msg, tree: tree.sha, parents: [head]})});
+    try {
+      await gh(g, `/git/refs/heads/${encodeURIComponent(g.branch)}`, {method: "PATCH", body: JSON.stringify({sha: c.sha, force: false})});
+    } catch (e) {
+      if (e.status === 422) throw new Error("Something else was published while you were importing (the laptop or another tab). Nothing was overwritten: start again to import on top of it.");
+      throw e;
+    }
+    job = null;
+    window.__ffdBuilt = out.built;
+    show(`<h2>Published</h2><p>Other devices will see it in about a minute. On this phone you can open it now.</p>
+      <div class="btns"><button type="button" class="go" id="go">Show updated dashboard</button></div>`);
+    on("#go", () => {   // the sign-in page shows this encrypted copy until GitHub Pages serves it
+      try {
+        sessionStorage.setItem("ffd-pending", JSON.stringify({p: out.payload, at: Date.now()}));
+        sessionStorage.setItem("ffd-once", JSON.stringify({salt: k.salt, k: k.k}));
+      } catch (e) {}
+      location.reload();
+    });
+  }
+
+  window.ffdAddStatement = start;
+})();
