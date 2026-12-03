@@ -60,7 +60,19 @@
   #ffd-sheet .spin { display: inline-block; width: 14px; height: 14px; border-radius: 50%; vertical-align: -2px; margin-right: 8px;
     border: 2px solid var(--axis, #c3c2b7); border-top-color: var(--accent, #2a78d6); animation: ffdspin .8s linear infinite; }
   @keyframes ffdspin { to { transform: rotate(360deg); } }
-  #ffd-sheet ol { padding-left: 20px; color: var(--ink-2, #52514e); } #ffd-sheet ol li { margin: 4px 0; }`;
+  #ffd-sheet ol { padding-left: 20px; color: var(--ink-2, #52514e); } #ffd-sheet ol li { margin: 4px 0; }
+  #ffd-sheet .menu { display: grid; gap: 10px; margin-top: 14px; }
+  #ffd-sheet .menu button { all: unset; box-sizing: border-box; cursor: pointer; padding: 14px; border-radius: 14px;
+    border: 1px solid var(--axis, #c3c2b7); }
+  #ffd-sheet .menu b { display: block; font-size: 15px; } #ffd-sheet .menu span { font-size: 12px; color: var(--ink-2, #52514e); }
+  #ffd-sheet .ed { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+  #ffd-sheet .ed .wide { grid-column: 1 / -1; }
+  #ffd-sheet .ed input, #ffd-sheet .ed select, #ffd-sheet input[type=month] { width: 100%; box-sizing: border-box; font: inherit;
+    font-size: 16px; color: inherit; background: var(--wash, rgba(0,0,0,.04)); border: 1px solid var(--axis, #c3c2b7);
+    border-radius: 10px; padding: 8px 10px; min-height: 40px; }
+  #ffd-sheet .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  #ffd-sheet .link { all: unset; cursor: pointer; color: var(--accent, #2a78d6); font-size: 13px; font-weight: 600; padding: 4px 0; }
+  #ffd-sheet .tag.miss { background: color-mix(in srgb, var(--warn, #c98500) 18%, transparent); color: var(--warn, #a86a00); }`;
 
   function show(html) {
     if (!sheet || !document.body.contains(sheet)) {
@@ -68,7 +80,7 @@
         const st = document.createElement("style"); st.id = "ffd-css"; st.textContent = CSS; document.head.appendChild(st);
       }
       sheet = document.createElement("div"); sheet.id = "ffd-sheet";
-      sheet.setAttribute("role", "dialog"); sheet.setAttribute("aria-modal", "true"); sheet.setAttribute("aria-label", "Add statement");
+      sheet.setAttribute("role", "dialog"); sheet.setAttribute("aria-modal", "true"); sheet.setAttribute("aria-label", "Update");
       document.body.appendChild(sheet);
     }
     sheet.innerHTML = `<div class="panel">${html}</div>`;
@@ -92,7 +104,7 @@
     const salt = page.match(/"salt":\s*"([^"]+)"/)?.[1], iter = +page.match(/"iter":\s*(\d+)/)?.[1];
     if (!salt || !iter) throw new Error("Couldn't read the sign-in page. Reload and sign in again.");
     const {user, pass} = await new Promise((resolve, reject) => {
-      show(`<h2>Confirm it's you</h2><p>Enter your dashboard username and password again to add statements.</p>
+      show(`<h2>Confirm it's you</h2><p>Enter your dashboard username and password again to make changes.</p>
         <form id="f"><label for="u">Username</label><input type="text" id="u" autocomplete="username" autocapitalize="none" spellcheck="false" required>
         <label for="p">Password</label><input type="password" id="p" autocomplete="current-password" required>
         <div class="btns"><button type="button" id="x">Cancel</button><button type="submit" class="go">Continue</button></div></form>`);
@@ -102,7 +114,7 @@
         resolve({user: sheet.querySelector("#u").value, pass: sheet.querySelector("#p").value});
       });
     });
-    busy("Add statement", "Checking your password…");
+    busy("Update", "Checking your password…");
     const base = await crypto.subtle.importKey("raw", te.encode(user.trim().toLowerCase() + "\n" + pass), "PBKDF2", false, ["deriveBits"]);
     const bits = await crypto.subtle.deriveBits({name: "PBKDF2", salt: b64d(salt), iterations: iter, hash: "SHA-256"}, base, 256);
     const k = {k: b64e(new Uint8Array(bits)), salt, iter};
@@ -228,28 +240,28 @@
       const k = await askKey();
       let g = await loadGitHub(k);
       if (!g) g = await setupGitHub(k);
-      pick(k, g);
+      menu(k, g);
     } catch (e) { if (e) fail(e); }
   }
 
-  function pick(k, g) {
-    const panel = show(`<h2>Add statement</h2>
-      <p>Choose statement PDFs (or a card's cardholder CSV export). They're read on this phone and never uploaded:
-         only the updated dashboard is published, encrypted.</p>
-      <input type="file" id="file" accept=".pdf,.csv,application/pdf,text/csv" multiple hidden>
-      <div class="btns"><button type="button" id="x">Cancel</button><button type="button" class="go" id="choose">Choose files</button></div>
+  function menu(k, g) {
+    show(`<h2>Update</h2><p>Changes are made on this phone and published encrypted, like the laptop does.</p>
+      <div class="menu">
+        <button type="button" id="m-st"><b>Add statement</b><span>Statement PDFs or a cardholder CSV</span></button>
+        <button type="button" id="m-bi"><b>Bills</b><span>Fill in bills paid outside the statements</span></button>
+        <button type="button" id="m-ba"><b>Balances</b><span>Hand-entered account balances for the 1st of a month</span></button>
+      </div>
+      <div class="btns"><button type="button" id="x">Close</button></div>
       <p class="muted">Publishing to ${esc(g.repo)} · <a href="#" id="reset">change</a></p>`);
     on("#x", close);
-    on("#choose", () => panel.querySelector("#file").click());
-    on("#reset", async ev => { ev.preventDefault(); try { pick(k, await setupGitHub(k, "Enter the repo and token to use.")); } catch (e) { if (e) fail(e); } });
-    panel.querySelector("#file").addEventListener("change", ev => {
-      const files = [...ev.target.files];
-      if (files.length) read(k, g, files).catch(e => { if (e) fail(e); });
-    });
+    on("#m-st", () => pick(k, g));
+    on("#m-bi", () => bills(k, g).catch(e => { if (e) fail(e); }));
+    on("#m-ba", () => balances(k, g).catch(e => { if (e) fail(e); }));
+    on("#reset", async ev => { ev.preventDefault(); try { menu(k, await setupGitHub(k, "Enter the repo and token to use.")); } catch (e) { if (e) fail(e); } });
   }
 
-  async function read(k, g, picked) {
-    const say = step => busy("Add statement", step);
+  // the latest state.enc from GitHub, decrypted and written into Python's file system
+  async function loadState(k, g, say) {
     say("Getting your latest data from GitHub…");
     const ref = await gh(g, `/git/ref/heads/${encodeURIComponent(g.branch)}`);
     const head = ref.object.sha;
@@ -261,10 +273,29 @@
     if (payload.salt !== k.salt) throw new Error("The dashboard was re-published with a new password since you signed in. Sign out, sign in again, and retry.");
     say("Decrypting…");
     const files = JSON.parse(td.decode(await gunzip(await aes(k, "decrypt", b64d(payload.iv), b64d(payload.ct), payload.aad)))).files;
-
     await loadPython(say);
-    say("Reading your statements…");
     writeTree(files);
+    return head;
+  }
+
+  function pick(k, g) {
+    const panel = show(`<h2>Add statement</h2>
+      <p>Choose statement PDFs (or a card's cardholder CSV export). They're read on this phone and never uploaded:
+         only the updated dashboard is published, encrypted.</p>
+      <input type="file" id="file" accept=".pdf,.csv,application/pdf,text/csv" multiple hidden>
+      <div class="btns"><button type="button" id="x">Back</button><button type="button" class="go" id="choose">Choose files</button></div>`);
+    on("#x", () => menu(k, g));
+    on("#choose", () => panel.querySelector("#file").click());
+    panel.querySelector("#file").addEventListener("change", ev => {
+      const files = [...ev.target.files];
+      if (files.length) read(k, g, files).catch(e => { if (e) fail(e); });
+    });
+  }
+
+  async function read(k, g, picked) {
+    const say = step => busy("Add statement", step);
+    const head = await loadState(k, g, say);
+    say("Reading your statements…");
     const items = [], used = new Set();
     for (const f of picked) {
       let name = f.name.replace(/[^\w.\-]+/g, "_") || "file.pdf";
@@ -305,6 +336,8 @@
         busy("Add statement", "Importing and checking totals…");
         await new Promise(r => setTimeout(r, 30));   // let the spinner paint before Python blocks the page
         job.result = callPy("import_files", JSON.stringify(choices));
+        const names = job.result.results.filter(r => r.status === "ok").map(r => `${r.account} ${r.period}`.trim());
+        job.msg = `Add statement from phone${names.length ? ": " + names.join(", ") : ""}`;
         review();
       } catch (e) { fail(e); }
     });
@@ -337,6 +370,118 @@
     on("#go", () => publish().catch(fail));
   }
 
+
+  // ------------------------------------------------------------------ bills + balances
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const monthName = m => `${MON[+m.slice(5, 7) - 1]} ${m.slice(0, 4)}`;
+  const firstOf = m => `${MON[+m.slice(5, 7) - 1]} 1, ${m.slice(0, 4)}`;
+  const thisMonth = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+  const HOW = [["", "Not paid yet"], ["paid", "Paid"], ["cash", "Cash"], ["none", "No bill this month"]];
+  const howSel = (id, v) => `<select id="${id}">${HOW.map(([val, t]) => `<option value="${val}"${val === (v || "") ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+  const blank = r => !r.amount && r.how !== "none";
+
+  function edited(say, fn, ...args) {   // run a save in Python, then the review screen
+    return (async () => {
+      busy(say, "Saving and rebuilding the dashboard…");
+      await new Promise(r => setTimeout(r, 30));
+      return callPy(fn, ...args);
+    })();
+  }
+  function reviewEdits(title, res, back) {
+    const probs = res.problems.map(p => `<li class="bad">${esc(p)}</li>`).join("");
+    const warns = res.warnings.map(w => `<li>${esc(w)}</li>`).join("");
+    show(`<h2>${esc(title)}</h2>
+      <p>Saved. The dashboard was rebuilt with your changes.</p>${probs ? `<p><b>Skipped</b> (tap Fix to correct them)</p><ul>${probs}</ul>` : ""}
+      ${warns ? `<p><b>Warnings</b></p><ul>${warns}</ul>` : ""}
+      <p class="muted">Nothing is published until you tap Publish.</p>
+      <div class="btns"><button type="button" id="x">Discard</button>${probs ? `<button type="button" id="b">Fix</button>` : ""}<button type="button" class="go" id="go">Publish</button></div>`);
+    on("#x", close);
+    on("#b", back);
+    on("#go", () => publish().catch(fail));
+  }
+
+  async function bills(k, g) {
+    const head = await loadState(k, g, step => busy("Bills", step));
+    const data = callPy("bills");
+    job = {k, g, head, rows: data.rows.map(r => ({...r})), names: data.bills, older: false};
+    billsScreen();
+  }
+  function billsScreen() {
+    const rows = job.rows, recent = new Set([...new Set(rows.map(r => r.month))].sort().slice(-2));
+    const shown = rows.map((r, i) => [r, i]).filter(([r]) => job.older || blank(r) || recent.has(r.month))
+      .sort(([a], [b]) => (blank(b) - blank(a)) || b.month.localeCompare(a.month) || a.bill.localeCompare(b.bill));
+    const item = ([r, i]) => `<div class="item"><div class="head"><span class="name">${blank(r) ? `<span class="tag miss">Missing</span>` : ""}${esc(r.bill)} · ${esc(monthName(r.month))}</span>
+        <button type="button" class="link" data-del="${i}" aria-label="Remove ${esc(r.bill)} ${esc(monthName(r.month))}">Remove</button></div>
+      <div class="ed"><input id="am${i}" inputmode="decimal" placeholder="Amount" aria-label="Amount" value="${esc(r.amount)}">${howSel(`hw${i}`, r.how)}
+        <input id="nt${i}" class="wide" placeholder="Note (optional)" aria-label="Note" value="${esc(r.note)}"></div></div>`;
+    const hidden = rows.length - shown.length;
+    show(`<h2>Bills</h2><p>Bills paid outside the statements. Missing ones are first.</p>
+      ${shown.map(item).join("") || `<p class="muted">No bills yet.</p>`}
+      ${hidden ? `<button type="button" class="link" id="older">Show ${hidden} older</button>` : ""}
+      <p><b>Add a bill</b></p>
+      <div class="ed"><input type="month" id="n-mo" value="${thisMonth()}" aria-label="Month">
+        <select id="n-bi" aria-label="Bill">${job.names.map(n => `<option>${esc(n)}</option>`).join("")}</select>
+        <input id="n-am" inputmode="decimal" placeholder="Amount" aria-label="Amount">${howSel("n-hw", "paid")}
+        <input id="n-nt" class="wide" placeholder="Note (optional)" aria-label="Note"></div>
+      <div class="btns"><button type="button" id="add">Add</button></div>
+      <div class="btns"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
+    const $ = s => sheet.querySelector(s);
+    const keep = () => shown.forEach(([r, i]) => { r.amount = $(`#am${i}`).value.trim(); r.how = $(`#hw${i}`).value; r.note = $(`#nt${i}`).value.trim(); });
+    sheet.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => { keep(); rows.splice(+b.dataset.del, 1); billsScreen(); }));
+    on("#older", () => { keep(); job.older = true; billsScreen(); });
+    on("#add", () => {
+      const r = {month: $("#n-mo").value, bill: $("#n-bi").value, amount: $("#n-am").value.trim(), how: $("#n-hw").value, note: $("#n-nt").value.trim()};
+      if (!/^\d{4}-\d{2}$/.test(r.month)) return $("#n-mo").focus();
+      keep();
+      const same = rows.find(x => x.month === r.month && x.bill === r.bill);
+      if (same) Object.assign(same, r); else rows.push(r);
+      billsScreen();
+    });
+    on("#x", close);
+    on("#go", async () => {
+      keep();
+      try {
+        const res = await edited("Bills", "save_bills", JSON.stringify(rows));
+        job.msg = "Bills from phone";
+        reviewEdits("Bills", res, billsScreen);
+      } catch (e) { fail(e); }
+    });
+  }
+
+  async function balances(k, g) {
+    const head = await loadState(k, g, step => busy("Balances", step));
+    const data = callPy("balances");
+    if (!data.months.includes(thisMonth())) data.months.push(thisMonth());
+    data.months.sort();
+    job = {k, g, head, data, month: data.due};
+    balancesScreen();
+  }
+  function balancesScreen() {
+    const {data, month} = job;
+    const prev = data.months[data.months.indexOf(month) - 1];
+    const live = data.accounts.filter(a => (!a.opened_from || a.opened_from <= month) && (!a.closed_from || month < a.closed_from));
+    const money = v => v === "" || v == null ? "—" : (isNaN(+v) ? v : "$" + (+v).toLocaleString("en-US", {maximumFractionDigits: 0}));
+    show(`<h2>Balances</h2><p>Balances on the 1st of the month for accounts without statements.</p>
+      <label for="mo">Month</label><select id="mo">${data.months.slice().reverse().map(m =>
+        `<option value="${m}"${m === month ? " selected" : ""}>${firstOf(m)}${m === data.due ? " (due)" : ""}</option>`).join("")}</select>
+      ${live.map((a, i) => `<div class="item"><label for="v${i}">${esc(a.label)}</label>
+        <input type="text" id="v${i}" inputmode="decimal" value="${esc(a.values[month] || "")}" placeholder="${prev ? esc(money(a.values[prev])) : ""}">
+        ${prev ? `<p class="muted">${firstOf(prev)}: ${esc(money(a.values[prev]))}</p>` : ""}</div>`).join("")}
+      <div class="btns"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
+    const keep = () => live.forEach((a, i) => { a.values[month] = sheet.querySelector(`#v${i}`).value.trim(); });
+    sheet.querySelector("#mo").addEventListener("change", ev => { keep(); job.month = ev.target.value; balancesScreen(); });
+    on("#x", close);
+    on("#go", async () => {
+      keep();
+      const values = Object.fromEntries(live.map(a => [a.id, a.values[month] || ""]));
+      try {
+        const res = await edited("Balances", "save_balances", month, JSON.stringify(values));
+        job.msg = `Balances for ${firstOf(month)} from phone`;
+        reviewEdits("Balances", res, balancesScreen);
+      } catch (e) { fail(e); }
+    });
+  }
+
   async function publish() {
     busy("Publishing", "Encrypting the dashboard…");
     await new Promise(r => setTimeout(r, 30));
@@ -348,9 +493,7 @@
     const commit = await gh(g, `/git/commits/${head}`);
     const tree = await gh(g, "/git/trees", {method: "POST", body: JSON.stringify({base_tree: commit.tree.sha, tree: [
       {path: "index.html", mode: "100644", type: "blob", sha: ib}, {path: "state.enc", mode: "100644", type: "blob", sha: sb}]})});
-    const names = job.result.results.filter(r => r.status === "ok").map(r => `${r.account} ${r.period}`.trim());
-    const msg = `Add statement from phone${names.length ? ": " + names.join(", ") : ""}`;
-    const c = await gh(g, "/git/commits", {method: "POST", body: JSON.stringify({message: msg, tree: tree.sha, parents: [head]})});
+    const c = await gh(g, "/git/commits", {method: "POST", body: JSON.stringify({message: job.msg || "Update from phone", tree: tree.sha, parents: [head]})});
     try {
       await gh(g, `/git/refs/heads/${encodeURIComponent(g.branch)}`, {method: "PATCH", body: JSON.stringify({sha: c.sha, force: false})});
     } catch (e) {
