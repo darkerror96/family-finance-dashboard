@@ -1,5 +1,5 @@
 // "Add statement" on the phone. Loaded by the dashboard's header button (publish.py copies this file
-// to docs/update.js; it holds code only, no data).
+// to update.js in the public repo; it holds code only, no data).
 //
 // 1. Downloads state.enc from the repo (GitHub API, always the latest) and decrypts it here with the key
 //    you signed in with: parser code, config, input CSVs, transactions.csv, statements.csv.
