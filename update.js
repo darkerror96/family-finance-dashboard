@@ -29,9 +29,12 @@
   // ------------------------------------------------------------------ sheet UI
   const CSS = `
   #ffd-sheet { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: flex-end; justify-content: center;
-    background: rgba(10,12,20,.45); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+    background: rgba(10,12,20,.45); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+    overscroll-behavior: contain; touch-action: none; }
+  html.ffd-open, html.ffd-open body { overflow: hidden !important; overscroll-behavior: none; }
   @media (min-width: 640px) { #ffd-sheet { align-items: center; } }
-  #ffd-sheet .panel { width: min(560px, 100%); max-height: 92vh; overflow: auto; box-sizing: border-box;
+  #ffd-sheet .panel { width: min(560px, 100%); max-height: 92vh; max-height: 92dvh; overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; box-sizing: border-box;
     padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0;
     background: var(--surface, #fcfcfb); color: var(--ink, #0b0b0b); box-shadow: 0 -10px 40px -10px rgba(0,0,0,.35);
     font: 14px/1.45 system-ui, -apple-system, sans-serif; }
@@ -40,9 +43,16 @@
   #ffd-sheet p { margin: 6px 0; color: var(--ink-2, #52514e); }
   #ffd-sheet .muted { color: var(--muted, #898781); font-size: 12px; }
   #ffd-sheet label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2, #52514e); margin: 14px 0 6px; }
-  #ffd-sheet input[type=text], #ffd-sheet input[type=password], #ffd-sheet select {
-    width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; color: inherit; background: var(--wash, rgba(0,0,0,.04));
-    border: 1px solid var(--axis, #c3c2b7); border-radius: 12px; padding: 10px 12px; }
+  #ffd-sheet input, #ffd-sheet select {
+    display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; margin: 0; font: inherit; font-size: 16px;
+    line-height: 1.25; color: inherit; background-color: var(--wash, rgba(0,0,0,.04)); border: 1px solid var(--axis, #c3c2b7);
+    border-radius: 12px; padding: 11px 12px; min-height: 46px; -webkit-appearance: none; appearance: none; }
+  #ffd-sheet input[type=file] { display: none; }
+  #ffd-sheet select { padding-right: 36px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+  #ffd-sheet input[type=month] { text-align: left; }
+  #ffd-sheet input[type=month]::-webkit-date-and-time-value { text-align: left; margin: 0; }
   #ffd-sheet .btns { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
   #ffd-sheet .btns button { all: unset; box-sizing: border-box; flex: 1 1 140px; text-align: center; cursor: pointer;
     padding: 12px; border-radius: 12px; font-weight: 600; font-size: 15px; border: 1px solid var(--axis, #c3c2b7); }
@@ -65,12 +75,29 @@
   #ffd-sheet .menu button { all: unset; box-sizing: border-box; cursor: pointer; padding: 14px; border-radius: 14px;
     border: 1px solid var(--axis, #c3c2b7); }
   #ffd-sheet .menu b { display: block; font-size: 15px; } #ffd-sheet .menu span { font-size: 12px; color: var(--ink-2, #52514e); }
-  #ffd-sheet .ed { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
-  #ffd-sheet .ed .wide { grid-column: 1 / -1; }
-  #ffd-sheet .ed input, #ffd-sheet .ed select, #ffd-sheet input[type=month] { width: 100%; box-sizing: border-box; font: inherit;
-    font-size: 16px; color: inherit; background: var(--wash, rgba(0,0,0,.04)); border: 1px solid var(--axis, #c3c2b7);
-    border-radius: 10px; padding: 8px 10px; min-height: 40px; }
-  #ffd-sheet .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  /* labelled fields: one column on phones, two side by side when there's room */
+  #ffd-sheet .fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 10px; }
+  @media (min-width: 440px) { #ffd-sheet .fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    #ffd-sheet .fields .wide { grid-column: 1 / -1; } }
+  #ffd-sheet .f { display: block; min-width: 0; margin: 0; }
+  #ffd-sheet .f > span { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2, #52514e); margin: 0 0 5px; }
+  #ffd-sheet .card { border: 1px solid var(--grid, #e1e0d9); border-radius: 14px; padding: 12px; margin-top: 8px; }
+  #ffd-sheet .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  #ffd-sheet .head .name { min-width: 0; word-break: normal; overflow-wrap: anywhere; }
+  #ffd-sheet .head .link { flex: none; }
+  /* balances: account name (and last month) on the left, the box on the right */
+  #ffd-sheet .bal { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 42%); gap: 2px 12px; align-items: center;
+    padding: 10px 0; border-top: 1px solid var(--grid, #e1e0d9); }
+  #ffd-sheet .bal label { margin: 0; font-size: 14px; color: inherit; overflow-wrap: anywhere; }
+  #ffd-sheet .bal .muted { grid-column: 1; margin: 0; }
+  #ffd-sheet .bal input { grid-column: 2; grid-row: 1 / span 2; text-align: right; }
+  /* Save / Cancel stay at the bottom of the sheet while its content scrolls */
+  #ffd-sheet .btns.foot { position: sticky; bottom: calc(-20px - env(safe-area-inset-bottom)); z-index: 1;
+    margin: 18px -16px calc(-20px - env(safe-area-inset-bottom)); padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    background: var(--surface, #fcfcfb); border-top: 1px solid var(--grid, #e1e0d9); }
+  @media (min-width: 640px) { #ffd-sheet .btns.foot { bottom: -24px; margin: 18px -24px -24px; padding: 12px 24px 24px;
+    border-radius: 0 0 22px 22px; } }
+  #ffd-sheet h3 { font-size: 15px; margin: 18px 0 0; }
   #ffd-sheet .link { all: unset; cursor: pointer; color: var(--accent, #2a78d6); font-size: 13px; font-weight: 600; padding: 4px 0; }
   #ffd-sheet .tag.miss { background: color-mix(in srgb, var(--warn, #c98500) 18%, transparent); color: var(--warn, #a86a00); }`;
 
@@ -83,10 +110,24 @@
       sheet.setAttribute("role", "dialog"); sheet.setAttribute("aria-modal", "true"); sheet.setAttribute("aria-label", "Update");
       document.body.appendChild(sheet);
     }
+    lockPage();
     sheet.innerHTML = `<div class="panel">${html}</div>`;
     return sheet.querySelector(".panel");
   }
-  const close = () => { sheet?.remove(); sheet = null; };
+  const close = () => { sheet?.remove(); sheet = null; unlockPage(); };
+
+  // While the sheet is open only its content scrolls: the page behind it is frozen, and a swipe on the dimmed
+  // backdrop (or past either end of the content) doesn't move it.
+  const blockTouch = ev => { if (!ev.target.closest?.("#ffd-sheet .panel")) ev.preventDefault(); };
+  function lockPage() {
+    if (document.documentElement.classList.contains("ffd-open")) return;
+    document.documentElement.classList.add("ffd-open");
+    document.addEventListener("touchmove", blockTouch, {passive: false});
+  }
+  function unlockPage() {
+    document.documentElement.classList.remove("ffd-open");
+    document.removeEventListener("touchmove", blockTouch, {passive: false});
+  }
   const busy = (title, step) => show(`<h2>${esc(title)}</h2><p><span class="spin" aria-hidden="true"></span>${esc(step)}</p>`);
   const on = (sel, fn) => sheet.querySelector(sel)?.addEventListener("click", fn);
 
@@ -410,21 +451,25 @@
     const rows = job.rows, recent = new Set([...new Set(rows.map(r => r.month))].sort().slice(-2));
     const shown = rows.map((r, i) => [r, i]).filter(([r]) => job.older || blank(r) || recent.has(r.month))
       .sort(([a], [b]) => (blank(b) - blank(a)) || b.month.localeCompare(a.month) || a.bill.localeCompare(b.bill));
-    const item = ([r, i]) => `<div class="item"><div class="head"><span class="name">${blank(r) ? `<span class="tag miss">Missing</span>` : ""}${esc(r.bill)} · ${esc(monthName(r.month))}</span>
+    const item = ([r, i]) => `<div class="card"><div class="head"><span class="name">${blank(r) ? `<span class="tag miss">Missing</span>` : ""}${esc(r.bill)} · ${esc(monthName(r.month))}</span>
         <button type="button" class="link" data-del="${i}" aria-label="Remove ${esc(r.bill)} ${esc(monthName(r.month))}">Remove</button></div>
-      <div class="ed"><input id="am${i}" inputmode="decimal" placeholder="Amount" aria-label="Amount" value="${esc(r.amount)}">${howSel(`hw${i}`, r.how)}
-        <input id="nt${i}" class="wide" placeholder="Note (optional)" aria-label="Note" value="${esc(r.note)}"></div></div>`;
+      <div class="fields">
+        <label class="f"><span>Amount</span><input id="am${i}" inputmode="decimal" placeholder="0.00" value="${esc(r.amount)}"></label>
+        <label class="f"><span>How</span>${howSel(`hw${i}`, r.how)}</label>
+        <label class="f wide"><span>Note</span><input id="nt${i}" placeholder="Optional" value="${esc(r.note)}"></label></div></div>`;
     const hidden = rows.length - shown.length;
     show(`<h2>Bills</h2><p>Bills paid outside the statements. Missing ones are first.</p>
       ${shown.map(item).join("") || `<p class="muted">No bills yet.</p>`}
       ${hidden ? `<button type="button" class="link" id="older">Show ${hidden} older</button>` : ""}
-      <p><b>Add a bill</b></p>
-      <div class="ed"><input type="month" id="n-mo" value="${thisMonth()}" aria-label="Month">
-        <select id="n-bi" aria-label="Bill">${job.names.map(n => `<option>${esc(n)}</option>`).join("")}</select>
-        <input id="n-am" inputmode="decimal" placeholder="Amount" aria-label="Amount">${howSel("n-hw", "paid")}
-        <input id="n-nt" class="wide" placeholder="Note (optional)" aria-label="Note"></div>
-      <div class="btns"><button type="button" id="add">Add</button></div>
-      <div class="btns"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
+      <h3>Add a bill</h3>
+      <div class="card"><div class="fields" style="margin-top:0">
+        <label class="f"><span>Month</span><input type="month" id="n-mo" value="${thisMonth()}"></label>
+        <label class="f"><span>Bill</span><select id="n-bi">${job.names.map(n => `<option>${esc(n)}</option>`).join("")}</select></label>
+        <label class="f"><span>Amount</span><input id="n-am" inputmode="decimal" placeholder="0.00"></label>
+        <label class="f"><span>How</span>${howSel("n-hw", "paid")}</label>
+        <label class="f wide"><span>Note</span><input id="n-nt" placeholder="Optional"></label></div>
+      <div class="btns" style="margin-top:12px"><button type="button" id="add">Add to the list</button></div></div>
+      <div class="btns foot"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
     const $ = s => sheet.querySelector(s);
     const keep = () => shown.forEach(([r, i]) => { r.amount = $(`#am${i}`).value.trim(); r.how = $(`#hw${i}`).value; r.note = $(`#nt${i}`).value.trim(); });
     sheet.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => { keep(); rows.splice(+b.dataset.del, 1); billsScreen(); }));
@@ -462,12 +507,12 @@
     const live = data.accounts.filter(a => (!a.opened_from || a.opened_from <= month) && (!a.closed_from || month < a.closed_from));
     const money = v => v === "" || v == null ? "—" : (isNaN(+v) ? v : "$" + (+v).toLocaleString("en-US", {maximumFractionDigits: 0}));
     show(`<h2>Balances</h2><p>Balances on the 1st of the month for accounts without statements.</p>
-      <label for="mo">Month</label><select id="mo">${data.months.slice().reverse().map(m =>
-        `<option value="${m}"${m === month ? " selected" : ""}>${firstOf(m)}${m === data.due ? " (due)" : ""}</option>`).join("")}</select>
-      ${live.map((a, i) => `<div class="item"><label for="v${i}">${esc(a.label)}</label>
-        <input type="text" id="v${i}" inputmode="decimal" value="${esc(a.values[month] || "")}" placeholder="${prev ? esc(money(a.values[prev])) : ""}">
+      <label class="f" style="margin:14px 0 6px"><span>Balance on</span><select id="mo">${data.months.slice().reverse().map(m =>
+        `<option value="${m}"${m === month ? " selected" : ""}>${firstOf(m)}${m === data.due ? " (due)" : ""}</option>`).join("")}</select></label>
+      ${live.map((a, i) => `<div class="bal"><label for="v${i}">${esc(a.label)}</label>
+        <input type="text" id="v${i}" inputmode="decimal" value="${esc(a.values[month] || "")}" placeholder="0.00">
         ${prev ? `<p class="muted">${firstOf(prev)}: ${esc(money(a.values[prev]))}</p>` : ""}</div>`).join("")}
-      <div class="btns"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
+      <div class="btns foot"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
     const keep = () => live.forEach((a, i) => { a.values[month] = sheet.querySelector(`#v${i}`).value.trim(); });
     sheet.querySelector("#mo").addEventListener("change", ev => { keep(); job.month = ev.target.value; balancesScreen(); });
     on("#x", close);
