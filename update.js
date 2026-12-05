@@ -511,7 +511,8 @@
         `<option value="${m}"${m === month ? " selected" : ""}>${firstOf(m)}${m === data.due ? " (due)" : ""}</option>`).join("")}</select></label>
       ${live.map((a, i) => `<div class="bal"><label for="v${i}">${esc(a.label)}</label>
         <input type="text" id="v${i}" inputmode="decimal" value="${esc(a.values[month] || "")}" placeholder="0.00">
-        ${prev ? `<p class="muted">${firstOf(prev)}: ${esc(money(a.values[prev]))}</p>` : ""}</div>`).join("")}
+        ${a.occasional ? `<p class="muted">Optional: fill in when you check it</p>`
+          : prev ? `<p class="muted">${firstOf(prev)}: ${esc(money(a.values[prev]))}</p>` : ""}</div>`).join("")}
       <div class="btns foot"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
     const keep = () => live.forEach((a, i) => { a.values[month] = sheet.querySelector(`#v${i}`).value.trim(); });
     sheet.querySelector("#mo").addEventListener("change", ev => { keep(); job.month = ev.target.value; balancesScreen(); });
