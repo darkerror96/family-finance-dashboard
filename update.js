@@ -291,6 +291,7 @@
         <button type="button" id="m-st"><b>Add statement</b><span>Statement PDFs or a cardholder CSV</span></button>
         <button type="button" id="m-bi"><b>Bills</b><span>Fill in bills paid outside the statements</span></button>
         <button type="button" id="m-ba"><b>Balances</b><span>Hand-entered account balances for the 1st of a month</span></button>
+        <button type="button" id="m-pc"><b>Paycheck</b><span>Tax numbers from a new paystub, for the refund / due estimate</span></button>
       </div>
       <div class="btns"><button type="button" id="x">Close</button></div>
       <p class="muted">Publishing to ${esc(g.repo)} · <a href="#" id="reset">change</a></p>`);
@@ -298,6 +299,7 @@
     on("#m-st", () => pick(k, g));
     on("#m-bi", () => bills(k, g).catch(e => { if (e) fail(e); }));
     on("#m-ba", () => balances(k, g).catch(e => { if (e) fail(e); }));
+    on("#m-pc", () => paycheck(k, g).catch(e => { if (e) fail(e); }));
     on("#reset", async ev => { ev.preventDefault(); try { menu(k, await setupGitHub(k, "Enter the repo and token to use.")); } catch (e) { if (e) fail(e); } });
   }
 
@@ -428,11 +430,11 @@
       return callPy(fn, ...args);
     })();
   }
-  function reviewEdits(title, res, back) {
+  function reviewEdits(title, res, back, extra = "") {
     const probs = res.problems.map(p => `<li class="bad">${esc(p)}</li>`).join("");
     const warns = res.warnings.map(w => `<li>${esc(w)}</li>`).join("");
     show(`<h2>${esc(title)}</h2>
-      <p>Saved. The dashboard was rebuilt with your changes.</p>${probs ? `<p><b>Skipped</b> (tap Fix to correct them)</p><ul>${probs}</ul>` : ""}
+      <p>Saved. The dashboard was rebuilt with your changes.</p>${extra}${probs ? `<p><b>Skipped</b> (tap Fix to correct them)</p><ul>${probs}</ul>` : ""}
       ${warns ? `<p><b>Warnings</b></p><ul>${warns}</ul>` : ""}
       <p class="muted">Nothing is published until you tap Publish.</p>
       <div class="btns"><button type="button" id="x">Discard</button>${probs ? `<button type="button" id="b">Fix</button>` : ""}<button type="button" class="go" id="go">Publish</button></div>`);
@@ -524,6 +526,59 @@
         const res = await edited("Balances", "save_balances", month, JSON.stringify(values));
         job.msg = `Balances for ${firstOf(month)} from phone`;
         reviewEdits("Balances", res, balancesScreen);
+      } catch (e) { fail(e); }
+    });
+  }
+
+  // ------------------------------------------------------------------ paycheck (input/paystubs.csv)
+  const PAY = [["gross", "Gross pay"], ["federal_withheld", "Federal tax"], ["nj_withheld", "NJ tax"],
+               ["social_security", "Social Security"], ["medicare", "Medicare"], ["pretax_401k", "Pre-tax 401(k)"], ["hsa", "HSA"]];
+  const FREQ = {biweekly: "Every 2 weeks", weekly: "Every week", deposits: "Count from bank deposits",
+                irregular: "Irregular (no more paychecks counted)", final: "Last paystub of the year"};
+  const dollars = v => (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", {maximumFractionDigits: 0});
+  const dayName = d => d ? `${MON[+d.slice(5, 7) - 1]} ${+d.slice(8, 10)}, ${d.slice(0, 4)}` : "";
+
+  async function paycheck(k, g) {
+    const head = await loadState(k, g, step => busy("Paycheck", step));
+    const data = callPy("paystubs");
+    job = {k, g, head, people: data.people, freqs: data.frequencies, who: 0};
+    paycheckScreen();
+  }
+  function paycheckScreen() {
+    const p = job.people[job.who];
+    const rows = (part, pre) => PAY.map(([f, name]) => `<div class="bal"><label for="${pre}${f}">${name}</label>
+        <input type="text" id="${pre}${f}" inputmode="decimal" placeholder="0.00" value="${esc(p[part][f])}"></div>`).join("");
+    show(`<h2>Paycheck</h2><p>Copy the numbers from the newest paystub. The Taxes tab's refund / due is worked out from them.</p>
+      <div class="fields">
+        <label class="f"><span>Whose paycheck</span><select id="who">${job.people.map((x, i) =>
+          `<option value="${i}"${i === job.who ? " selected" : ""}>${esc(x.person)}</option>`).join("")}</select></label>
+        <label class="f"><span>Pay date</span><input type="date" id="pd" value="${esc(p.pay_date)}"></label>
+        <label class="f wide"><span>Paid</span><select id="fq">${job.freqs.map(f =>
+          `<option value="${f}"${f === p.frequency ? " selected" : ""}>${esc(FREQ[f] || f)}</option>`).join("")}</select></label></div>
+      ${p.pay_date ? `<p class="muted">Last saved: paystub of ${esc(dayName(p.pay_date))}</p>` : ""}
+      <h3>Year to date</h3><p class="muted">The YTD column of the paystub.</p>${rows("ytd", "y-")}
+      <h3>This paycheck</h3><p class="muted">The current-period column. Used for the paychecks still to come this year.</p>${rows("per_check", "c-")}
+      <div class="btns foot"><button type="button" id="x">Cancel</button><button type="button" class="go" id="go">Save</button></div>`);
+    const $ = s => sheet.querySelector(s);
+    const keep = () => {
+      p.pay_date = $("#pd").value; p.frequency = $("#fq").value;
+      for (const [f] of PAY) { p.ytd[f] = $(`#y-${f}`).value.trim(); p.per_check[f] = $(`#c-${f}`).value.trim(); }
+    };
+    $("#who").addEventListener("change", ev => { keep(); job.who = +ev.target.value; paycheckScreen(); });
+    on("#x", close);
+    on("#go", async () => {
+      keep();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(p.pay_date)) return $("#pd").focus();
+      try {
+        const res = await edited("Paycheck", "save_paystub", JSON.stringify(p));
+        if (!res.saved) return reviewEdits("Paycheck", res, paycheckScreen);
+        const t = res.tax;
+        const line = (name, v) => `<li>${name}: <b class="${v < 0 ? "bad" : ""}">${v < 0 ? "due " + dollars(-v) : "refund " + dollars(v)}</b></li>`;
+        const extra = !t ? `<p class="muted">No tax estimate for ${esc(p.pay_date.slice(0, 4))} yet (its tax tables aren't set up).</p>`
+          : !t.ready ? `<p class="muted">${esc(t.household)} ${t.year}: the estimate still needs ${esc(t.missing.map(m => m.person).join(", "))}'s paystub.</p>`
+          : `<p><b>${esc(t.household)} · ${t.year} estimate</b></p><ul>${line("Federal", t.federal)}${line("NJ", t.nj)}</ul>`;
+        job.msg = `Paycheck for ${p.person} (${p.pay_date}) from phone`;
+        reviewEdits("Paycheck", res, paycheckScreen, extra);
       } catch (e) { fail(e); }
     });
   }
